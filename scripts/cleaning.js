@@ -1,4 +1,14 @@
-For subscriptions sheet 
+//For subscriptions sheet 
+//The following code for the programme sheet basically cleans the data just like power query where it follows the same set of instructions but with different syntax the cleaning that occurs:
+//Updated subscription IDs from plain numbers (like 1) to a zero-padded alphanumeric format with at least four digits (like SUB0001). Pushing plain numbers to Supabase caused numbering conflicts, so adding the SUB prefix and leading zeros keeps the ordering consistent.
+//Changed programme numbers from 1 to PRO1, so they match the Programmes sheet.
+//Removed extra spaces from headings and values.
+//Gave the headings clear names, for example "contract_start_date" became "Contract Start Date".
+//Put all dates in one format, YYYY/MM/DD. Impossible dates are left blank and flagged.
+//Kept blank end dates blank, because those subscriptions have not ended.
+//Made status capitals consistent, for example "active" became "Active".
+//Flagged missing or invalid values, and start dates after end dates, in an Exception column.
+//Sorted the rows by subscription ID.
 // n8n Code node - Mode: "Run Once for All Items"
 
 const pad = (n) => String(n).padStart(2, '0');
@@ -113,3 +123,69 @@ const rows = $input.all().map((item, index) => {
 rows.sort((a, b) => (a.id ?? Infinity) - (b.id ?? Infinity) || 0);
 
 return rows.map(({ json, pairedItem }) => ({ json, pairedItem }));
+
+
+//For programme sheet
+//Changed programme IDs from 1 to PRO1.
+//Removed extra spaces from headings and values.
+//Made capitals consistent, for example "monthly" became "Monthly".
+//Renamed "Pricing" to "Price" and tidied the other headings.
+//Checked that prices are plain numbers, billing is monthly or annual, and Active is TRUE or FALSE.
+//Flagged missing names and duplicate or invalid IDs in an Exception column.
+// n8n Code node - Mode: "Run Once for All Items"
+
+// Trim spaces; empty cells become null
+const clean = (v) => {
+  const s = String(v ?? '').trim();
+  return s === '' ? null : s;
+};
+
+// "SELF-serve" -> "Self-serve"
+const sentenceCase = (v) => {
+  const s = clean(v);
+  return s === null ? null : s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
+};
+
+const seenIds = new Set();
+
+return $input.all().map((item, index) => {
+  // Ignore stray spaces and capitals in the column headers
+  const row = Object.fromEntries(
+    Object.entries(item.json).map(([k, v]) => [k.trim().toLowerCase(), v])
+  );
+  const errors = [];
+
+  // 1 or PRO1 -> PRO1
+  const idText = (clean(row.programme_id) ?? '').replace(/^PRO[-_ ]*/i, '');
+  const id = /^\d+$/.test(idText) ? `PRO${Number(idText)}` : null;
+  if (id === null) errors.push('Programme ID is invalid');
+  else if (seenIds.has(id)) errors.push('Duplicate programme ID');
+  seenIds.add(id);
+
+  const name = clean(row.programme);
+  if (name === null) errors.push('Programme name missing');
+
+  const frequency = sentenceCase(row['billing frequency']);
+  if (!['Monthly', 'Annual'].includes(frequency)) errors.push('Billing frequency must be monthly or annual');
+
+  // Only plain numbers such as 500 or 500.50; anything else is flagged
+  const priceText = clean(row.pricing) ?? '';
+  const price = /^\d+(\.\d+)?$/.test(priceText) ? Number(priceText) : null;
+  if (price === null) errors.push('Price is invalid');
+
+  const active = { true: true, false: false }[(clean(row.active) ?? '').toLowerCase()] ?? null;
+  if (active === null) errors.push('Active must be TRUE or FALSE');
+
+  return {
+    json: {
+      'Programme ID': id ?? clean(row.programme_id),
+      'Programme': name,
+      'Billing Frequency': frequency,
+      'Price': price,
+      'Service Model': sentenceCase(row['service model']),
+      'Active': active,
+      'Exception': errors.join(', '),
+    },
+    pairedItem: { item: index },
+  };
+});
