@@ -1,0 +1,343 @@
+{
+  "name": "Subscriptions and programmes to Supabase",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Upload the following file",
+        "formDescription": "Upload both files so they are cleaned and saved to Supabase",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Subscriptions",
+              "fieldType": "file",
+              "multipleFiles": false,
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Programme",
+              "fieldType": "file",
+              "multipleFiles": false,
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.6,
+      "position": [
+        -320,
+        768
+      ],
+      "id": "2ff3135d-bcfb-46a0-840a-80a520aa5db2",
+      "name": "On form submission",
+      "webhookId": "c11e58eb-5cdb-478c-a0ae-a81880edcd08"
+    },
+    {
+      "parameters": {
+        "operation": "xlsx",
+        "binaryPropertyName": "Programme",
+        "options": {
+          "headerRow": true,
+          "includeEmptyCells": true
+        }
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.2,
+      "position": [
+        -32,
+        592
+      ],
+      "id": "f0cb3e12-077c-425a-94b3-6a6974be7e7d",
+      "name": "Read programmes"
+    },
+    {
+      "parameters": {
+        "jsCode": "// n8n Code node - Mode: \"Run Once for All Items\"\n\n// Trim spaces; empty cells become null\nconst clean = (v) => {\n  const s = String(v ?? '').trim();\n  return s === '' ? null : s;\n};\n\n// \"SELF-serve\" -> \"Self-serve\"\nconst sentenceCase = (v) => {\n  const s = clean(v);\n  return s === null ? null : s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();\n};\n\nconst seenIds = new Set();\n\nreturn $input.all().map((item, index) => {\n  // Ignore stray spaces and capitals in the column headers\n  const row = Object.fromEntries(\n    Object.entries(item.json).map(([k, v]) => [k.trim().toLowerCase(), v])\n  );\n  const errors = [];\n\n  // 1 or PRO1 -> PRO1\n  const idText = (clean(row.programme_id) ?? '').replace(/^PRO[-_ ]*/i, '');\n  const id = /^\\d+$/.test(idText) ? `PRO${Number(idText)}` : null;\n  if (id === null) errors.push('Programme ID is invalid');\n  else if (seenIds.has(id)) errors.push('Duplicate programme ID');\n  seenIds.add(id);\n\n  const name = clean(row.programme);\n  if (name === null) errors.push('Programme name missing');\n\n  const frequency = sentenceCase(row['billing frequency']);\n  if (!['Monthly', 'Annual'].includes(frequency)) errors.push('Billing frequency must be monthly or annual');\n\n  // Only plain numbers such as 500 or 500.50; anything else is flagged\n  const priceText = clean(row.pricing) ?? '';\n  const price = /^\\d+(\\.\\d+)?$/.test(priceText) ? Number(priceText) : null;\n  if (price === null) errors.push('Price is invalid');\n\n  const active = { true: true, false: false }[(clean(row.active) ?? '').toLowerCase()] ?? null;\n  if (active === null) errors.push('Active must be TRUE or FALSE');\n\n  return {\n    json: {\n      'Programme ID': id ?? clean(row.programme_id),\n      'Programme': name,\n      'Billing Frequency': frequency,\n      'Price': price,\n      'Service Model': sentenceCase(row['service model']),\n      'Active': active,\n      'Exception': errors.join(', '),\n    },\n    pairedItem: { item: index },\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        176,
+        592
+      ],
+      "id": "6eb30acd-c550-4994-8f6c-c5c056eb17fc",
+      "name": "Clean programmes"
+    },
+    {
+      "parameters": {
+        "operation": "xlsx",
+        "binaryPropertyName": "Subscriptions",
+        "options": {
+          "headerRow": true,
+          "includeEmptyCells": true,
+          "rawData": false,
+          "readAsString": false
+        }
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.2,
+      "position": [
+        -16,
+        864
+      ],
+      "id": "2c3ffaab-2729-458f-9c43-6dbc284a4438",
+      "name": "Read subscriptions"
+    },
+    {
+      "parameters": {
+        "jsCode": "// n8n Code node - Mode: \"Run Once for All Items\"\n\nconst pad = (n) => String(n).padStart(2, '0');\n\n// Trim spaces; empty cells become null\nconst clean = (v) => {\n  const s = String(v ?? '').trim();\n  return s === '' ? null : s;\n};\n\n// Whole number (an existing prefix is ignored), or null if it can't be converted\nconst toInteger = (v, prefix) => {\n  const s = (clean(v) ?? '').replace(new RegExp(`^${prefix}[-_ ]*`, 'i'), '');\n  return /^\\d+(\\.0+)?$/.test(s) ? Number(s) : null;\n};\n\n// \"  on   HOLD \" -> \"On Hold\"\nconst titleCase = (v) => {\n  const s = clean(v);\n  return s === null\n    ? null\n    : s.toLowerCase().split(/\\s+/).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');\n};\n\nconst MONTHS = ['january', 'february', 'march', 'april', 'may', 'june',\n  'july', 'august', 'september', 'october', 'november', 'december'];\n\n// Accepts full or short month names; 0 if not a month\nconst monthNumber = (name) => {\n  const n = name.toLowerCase();\n  return MONTHS.findIndex((x) => x === n || x.slice(0, 3) === n) + 1;\n};\n\n// Returns YYYY/MM/DD, null if blank, undefined if unreadable\nconst toDate = (v) => {\n  const s = clean(v);\n  if (s === null) return null;\n\n  let y, m, d, match;\n  if (/^\\d{5}(\\.\\d+)?$/.test(s)) {\n    // Excel serial number\n    const dt = new Date(Date.UTC(1899, 11, 30) + Math.floor(Number(s)) * 86400000);\n    [y, m, d] = [dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate()];\n  } else if ((match = s.match(/^(\\d{4})[-\\/.](\\d{1,2})[-\\/.](\\d{1,2})([T ].*)?$/))) {\n    [y, m, d] = [+match[1], +match[2], +match[3]];\n  } else if ((match = s.match(/^(\\d{1,2})[-\\/.](\\d{1,2})[-\\/.](\\d{4})$/))) {\n    // Assumes day first (South African format)\n    [d, m, y] = [+match[1], +match[2], +match[3]];\n  } else if ((match = s.match(/^(\\d{1,2})[- ]([a-z]{3,})[- ,]+(\\d{4})$/i))) {\n    // e.g. 5 March 2024 or 5-Mar-2024\n    [d, m, y] = [+match[1], monthNumber(match[2]), +match[3]];\n  } else if ((match = s.match(/^([a-z]{3,}) (\\d{1,2}),? (\\d{4})$/i))) {\n    // e.g. March 5, 2024\n    [m, d, y] = [monthNumber(match[1]), +match[2], +match[3]];\n  } else {\n    return undefined;\n  }\n\n  // Reject impossible dates such as 31 February\n  const check = new Date(Date.UTC(y, m - 1, d));\n  if (check.getUTCMonth() !== m - 1 || check.getUTCDate() !== d) return undefined;\n\n  return `${y}/${pad(m)}/${pad(d)}`;\n};\n\nconst rows = $input.all().map((item, index) => {\n  // Trim stray spaces in the column headers too\n  const row = Object.fromEntries(\n    Object.entries(item.json).map(([k, v]) => [k.trim(), v])\n  );\n\n  const errors = [];\n\n  const id = toInteger(row.subscription_id, 'SUB');\n  if (id === null) errors.push('Subscription ID is invalid');\n\n  const start = toDate(row.contract_start_date);\n  if (start === null) errors.push('Start date is empty');\n  if (start === undefined) errors.push('Start date invalid');\n\n  const end = toDate(row.contract_end_date);\n  if (end === undefined) errors.push('End date invalid');\n\n  // YYYY/MM/DD text compares correctly as dates\n  if (start && end && start > end) errors.push('Start date is after end date');\n\n  const status = titleCase(row.status);\n  if (status === null) errors.push('Status missing');\n\n  const programme = toInteger(row.programme, 'PRO');\n  if (clean(row.programme) === null) errors.push('Programme missing');\n  else if (programme === null) errors.push('Programme invalid');\n\n  return {\n    id,\n    json: {\n      // Invalid IDs keep their original value so you can fix them\n      // Valid IDs have at least 4 digits: SUB0001, SUB0010, SUB25000\n      'Subscription ID': id === null ? clean(row.subscription_id) : `SUB${String(id).padStart(4, '0')}`,\n      // Missing or invalid dates are null so a date column accepts them\n      'Contract Start Date': start ?? null,\n      'Contract End Date': end ?? null,\n      'Status': status,\n      'Programme': programme === null ? clean(row.programme) : `PRO${programme}`,\n      'Exception': errors.join(', '),\n    },\n    pairedItem: { item: index },\n  };\n});\n\n// Sort by ID number; invalid IDs go last\nrows.sort((a, b) => (a.id ?? Infinity) - (b.id ?? Infinity) || 0);\n\nreturn rows.map(({ json, pairedItem }) => ({ json, pairedItem }));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        192,
+        880
+      ],
+      "id": "0dcb1e74-3f84-4d5c-bbe3-790412f963fa",
+      "name": "Clean subscriptions"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5b0c1e2a-0000-4000-8000-000000000001",
+              "leftValue": "={{ $json.Exception }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "empty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        368,
+        592
+      ],
+      "id": "f292c084-8fb9-4ccf-8f97-7a58805cf8a4",
+      "name": "Programme OK?"
+    },
+    {
+      "parameters": {
+        "tableId": "Programmes",
+        "dataToSend": "autoMapInputData",
+        "inputsToIgnore": "Exception"
+      },
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        544,
+        528
+      ],
+      "id": "15673c24-1108-4585-a3f7-7ad5bf632902",
+      "name": "Save programmes",
+      "credentials": {
+        "supabaseApi": {
+          "id": "tvBSVfQY1jFElzJD",
+          "name": "Supabase account"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        544,
+        720
+      ],
+      "id": "7a42f600-41cb-4361-8564-2a3794adf341",
+      "name": "Programmes to fix"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5b0c1e2a-0000-4000-8000-000000000004",
+              "leftValue": "={{ $json.Exception }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "empty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        352,
+        880
+      ],
+      "id": "5189d4b1-76f7-46fe-a14c-1f7195d1df7d",
+      "name": "Subscription OK?"
+    },
+    {
+      "parameters": {
+        "tableId": "Subscriptions",
+        "dataToSend": "autoMapInputData"
+      },
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        544,
+        864
+      ],
+      "id": "f1dc9d1e-60a5-4a9b-a847-ce5a6644e05a",
+      "name": "Save subscriptions",
+      "credentials": {
+        "supabaseApi": {
+          "id": "tvBSVfQY1jFElzJD",
+          "name": "Supabase account"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        544,
+        1008
+      ],
+      "id": "60ca172e-59a7-4557-bbe2-8a1b6e2f914a",
+      "name": "Subscriptions to fix"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "On form submission": {
+      "main": [
+        [
+          {
+            "node": "Read programmes",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read subscriptions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read programmes": {
+      "main": [
+        [
+          {
+            "node": "Clean programmes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean programmes": {
+      "main": [
+        [
+          {
+            "node": "Programme OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Programme OK?": {
+      "main": [
+        [
+          {
+            "node": "Save programmes",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Programmes to fix",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read subscriptions": {
+      "main": [
+        [
+          {
+            "node": "Clean subscriptions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean subscriptions": {
+      "main": [
+        [
+          {
+            "node": "Subscription OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Subscription OK?": {
+      "main": [
+        [
+          {
+            "node": "Save subscriptions",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Subscriptions to fix",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "8c8f1b75-4118-4ece-9120-55d378db710d",
+  "meta": {
+    "instanceId": "9237ebb08effcd8163c98a9c2ceaf054cc1c848b9ccbcaf8a17ffad3a6091e69"
+  },
+  "nodeGroups": [],
+  "id": "cGcBS0kOSejszpeL",
+  "tags": []
+}
